@@ -174,6 +174,10 @@ CHECKER = [
 
 # What `clarity explore` says must break against the recorded calls.
 EXPLORING = [
+    ("sums: a write changes nothing", "subT (addT before new) old", "before", "partial def total"),
+    ("sums: what an entry was before still counts", "subT (addT before new) old", "addT before new", "partial def total"),
+    ("sums: every sum fits a number", "if h.fits then", "if false then", "partial def callFn"),
+    ("sums: a sum is never larger than a number", " || t.hasSum then", " then", "def bounds"),
     ("tests: a long function is taken to pass", "h.test || h.asked", "h.test", "partial def callFn"),
     ("tests: any-call in another contract is a call, too", "if h.sender != sender || h.caller != caller then", "if false then", "partial def run"),
     ("explore: a condition inside another counts the wrong way", "t.given a (!unit) again", "t.given a unit again", "partial def junction"),
@@ -199,7 +203,7 @@ EXPLORING = [
     ("explore: a sum may be too large", "abortIf p (ltT (num maxUint) t) .overflow (value · t)", "value p t", "| .add, a :: r"),
     ("explore: a difference may be negative", "abortIf p (ltT a b) .underflow (value · r)", "value p r", "| .sub, false"),
     ("explore: division by zero", "abortIf p (zero b) .divByZero (value · r)", "value p r", "| .div, false"),
-    ("explore: a product fits because it is a number", "if t.head = .op .mul || t.head = .op .pow then", "if false then", "def bounds"),
+    ("explore: a product fits because it is a number", "if t.head = .op .mul || t.head = .op .pow || t.hasSum then", "if t.hasSum then", "def bounds"),
     ("explore: an unwrapped none is another abort", ".unwrapPanic fun", ".check fun", "| .unwrapPanic, [a]"),
     ("explore: map-insert replaces", "(value · no) fun p", "(fun p => value (p.write (.map me n) k (someT v)) no) fun p", "| .mapInsert n t _"),
     ("explore: map-delete says that it did nothing", "(isSomeT (entry n t k))", "(notT (isSomeT (entry n t k)))", "| .mapDelete n t"),
@@ -265,6 +269,14 @@ PROVING = [
     ("tests: any-call may be used in restrict-assets?", " | .restrict .. => 0 < asks e", " => 0 < asks e", "partial def asksAs"),
     ("prove: a price that stays the same is a lower one", "l.const < 0 && l.terms.length = 2", "l.const ≤ 0 && l.terms.length = 2", "def limits"),
     ("prove: shares that are taken off are worth more", "return w.add (linear (opT .mul [u, p])) k", "return (w.add (linear (opT .mul [u, p])) k).add { const := 200000000 } (-1)", "def limits"),
+    ("sums: one entry may belong to two choices of arguments", "if !(mine.zip unknowns)", "if false && !(mine.zip unknowns)", "def Sum.of"),
+    ("sums: what isn't there counts, too", "if (run [.start p]).1.any", "if false && (run [.start p]).1.any", "def Sum.of"),
+    ("sums: an entry counts twice", ".ite same (.lit (.bool true))", ".ite (.lit (.bool false)) (.lit (.bool true))", "def lawsOf"),
+    ("sums: no two entries are more than a number", "(.op .le [at_ second, .op .sub [.call s.name [], at_ first]])", "(.op .le [.op .add [at_ first, at_ second], .call s.name []])", "def lawsOf"),
+    ("sums: the function for one entry may write", "if ends.any (!·.1.store.log.isEmpty) then", "if false then", "def Sum.of"),
+    ("sums: some keys belong to no arguments", "!= fd.types.map some then", "!= fd.types.map some && false then", "def Sum.of"),
+    ("sums: a sum of sums is zero", "if (reached w 2000 [(p, called)] []).any", "if false && (reached w 2000 [(p, called)] []).any", "def Sum.of"),
+    ("sums: a test takes them for zero", "if !q.sums.isEmpty || q.noSum.isSome then return", "if false then return", "def testFails"),
     ("prove: a sum is below its divisor times the quotient", "(linear d) (k + 1)", "(linear d) k", "def limits"),
 ]
 
@@ -294,7 +306,7 @@ def run(kind, name, file, old, new, anchor, folder, target):
             # `Tests.lean` tries every small number
             cmd = "lake build Tests | grep -m 1 'Tests.lean.*Expression' | sed 's/^/  S: /'; lake build replay >/dev/null && ls harness/out/*-1.json | xargs -P 4 -n 1 .lake/build/bin/replay --explore"
         elif kind == "prove":
-            cmd = "lake build clarity >/dev/null && for d in prove prove/limits prove/calls prove/calls/alone prove/calls/odd prove/helped; do .lake/build/bin/clarity prove --runs 0 harness/$d/Clarinet.toml; done | grep -E '^✓ (invariant|test)-false'"
+            cmd = "lake build clarity >/dev/null && for d in prove prove/limits prove/calls prove/calls/alone prove/calls/odd prove/helped prove/sums; do .lake/build/bin/clarity prove --runs 0 harness/$d/Clarinet.toml; done | grep -E '^✓ (invariant|test)-false'"
         else:
             cmd = "lake build replay >/dev/null && ls harness/out/*.json | xargs -P 4 -n 2 .lake/build/bin/replay"
         r = subprocess.run([repo / "scripts/lean.sh", "bash", "-c", cmd], capture_output=True, text=True, timeout=600,
@@ -321,7 +333,7 @@ def run(kind, name, file, old, new, anchor, folder, target):
 def main(proofs, replays=(), folder=".", target="Examples"):
     """Plant every bug. The build must fail for each, except those whose name starts with "control"."""
     jobs = int(sys.argv[1]) if len(sys.argv) > 1 else 4
-    work = [("proof", *m) for m in proofs] + [("prove" if n.startswith("tests:") else {EXPLORE: "explore", PROVE: "prove"}.get(f, "replay"), n, f, *rest) for f, bugs in replays for n, *rest in bugs]
+    work = [("proof", *m) for m in proofs] + [("prove" if n.startswith(("tests:", "sums:")) else {EXPLORE: "explore", PROVE: "prove"}.get(f, "replay"), n, f, *rest) for f, bugs in replays for n, *rest in bugs]
     only = sys.argv[2:] or [""]
     work = [w for w in work if any(part in w[1] for part in only)]
     if gone := [name for _, name, *bug in work if missing(ROOT / folder, *bug)]:
