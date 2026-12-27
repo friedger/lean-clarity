@@ -64,6 +64,14 @@ proved, no true one may be called broken, and what is called broken must be so o
 scripts/prove.sh
 ```
 
+## Release
+
+Set the new version in `lakefile.toml` and in `cli/Main.lean`, merge, and push the tag `v` and the version. The release workflow builds `clarity` for
+Mac and Linux, tries each on a machine without Lean, and publishes the release with the files. A pull request that changes the workflow or the Lean version
+does the same, without publishing. The GitHub Action in `action.yml` downloads the file
+of the version in `lakefile.toml`, so it has to be used at the tag of a release. The Mac files are for macOS 15 and later. For a new Lean, change the hashes in
+`scripts/Dockerfile` and in the workflow.
+
 ## Layout
 
 | Path | Contents |
