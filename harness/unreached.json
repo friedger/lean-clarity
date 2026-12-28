@@ -3,6 +3,8 @@
   "market.send as-contract? …: err": "It sends the one item its allowance names, or fails before that.",
   "bank.withdraw as-contract? …: err": "The bank sends exactly what its allowance permits.",
   "bank.withdraw try! …: err": "The same: an allowance is the only way to get an error here.",
+  "vault.withdraw as-contract? …: err": "The vault sends exactly what its allowance permits.",
+  "vault.withdraw try! …: err": "The same: an allowance is the only way to get an error here.",
   "built-in ftTransfer: overflow": "A balance never exceeds the supply, which fits 128 bits.",
   "built-in ftBurn: underflow": "A balance never exceeds the supply.",
   "built-in stxTransfer: overflow": "All the STX there is fits 128 bits many times over.",

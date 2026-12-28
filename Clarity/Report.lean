@@ -172,7 +172,10 @@ def runOp (h : Here) (o : Op) (as : List Abs) : M Abs := do
   | .get f, [a] => return a.get f
   | .varGet n, _ => return .of [] [.cell (.var p n)]
   | .mapGet n _, [k] =>
-    if k.from_.contains .caller then ask (.of [] [.cell (.map p n)]) fun _ => some (.entry p n)
+    if k.from_.contains .caller then
+      ask (.of [] [.cell (.map p n)]) fun _ => some (.entry p n)
+      -- `findGuard` keeps the last of those that will do
+      modify fun s => { s with keys := add s.keys (.flag p n) }
     return .of [] [.cell (.map p n)]
   | .varSet n _, [v] => write (.var p n) [v]; return {}
   | .mapSet n .., [k, v] | .mapInsert n .., [k, v] =>
@@ -330,7 +333,7 @@ def Findings.matters (a : Findings) : Bool := a.pays.any (a.risky ·.1) || !a.mi
 /-- Did it find a limit on who can call the function, other than an entry in one of the maps `opened`? -/
 def Findings.limited (a : Findings) (opened : List Cell) : Bool :=
   a.never || a.guards.any fun (_, G) => G.keys.all fun
-    | .entry p m => !opened.contains (.map p m)
+    | .entry p m | .flag p m => !opened.contains (.map p m)
     | _ => true
 
 /-- Maps in which anyone can get an entry, by calling some of these functions: what a user deposited, say. An entry there is no permission.

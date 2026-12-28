@@ -6,16 +6,17 @@ import { record, MAX, u, p } from "./vm.mjs";
 const [seed, steps, out] = process.argv.slice(2);
 const { id, dep, users, trace, pick, upTo, observeMaps, observeTokens, deploy, call, enterEpoch, save } =
   await record("examples", seed, { coin: ["transfer", "mint", "get-name", "get-symbol", "get-decimals", "get-balance", "get-total-supply", "get-token-uri"], bank: ["deposit", "withdraw"], owned: ["set-fee"], split: ["pay-two"],
-    market: ["mint", "transfer", "offer", "cancel", "buy"] });
+    market: ["mint", "transfer", "offer", "cancel", "buy"], vault: ["get-balance", "deposit", "withdraw"] });
 deploy("coin", "Examples/coin.clar");
 deploy("bank", "Examples/bank.clar");
 deploy("owned", "Examples/owned.clar");
 deploy("split", "Examples/split.clar");
 deploy("market", "Examples/market.clar");
+deploy("vault", "Examples/vault.clar");
 enterEpoch();
-trace.people = [id("bank"), id("market"), dep, ...users];
+trace.people = [id("bank"), id("market"), id("vault"), dep, ...users];
 const ITEMS = [0, 1, 2, 3, 4, 5].map((i) => u(i));
-observeMaps(() => [...users.map((w) => [id("bank"), "balances", Cl.tuple({ owner: p(w) })]), ...ITEMS.map((i) => [id("market"), "listings", i])]);
+observeMaps(() => [...users.map((w) => [id("bank"), "balances", Cl.tuple({ owner: p(w) })]), ...[dep, ...users].map((w) => [id("vault"), "balances", p(w)]), ...ITEMS.map((i) => [id("market"), "listings", i])]);
 observeTokens(() => ITEMS.map((i) => [id("market"), "item", i, "owner-of"]));
 const amount = () => u(pick([0n, 1n, upTo(100n), upTo(100n), MAX]));
 const actions = [
@@ -26,6 +27,9 @@ const actions = [
   () => call("coin", "get-balance", [p(pick(users))], pick(users), true),
   () => call("bank", "deposit", [amount()], pick(users)),
   () => call("bank", "withdraw", [amount()], pick(users)),
+  () => call("vault", "deposit", [amount()], pick([dep, dep, ...users])), // only the deployer starts with STX
+  () => call("vault", "withdraw", [amount()], pick([dep, dep, ...users])),
+  () => call("vault", "get-balance", [p(pick([dep, ...users]))], pick(users), true),
   () => call("owned", "set-fee", [amount()], pick([dep, ...users])),
   () => call("split", "pay-two", [amount(), p(pick(users)), p(pick([id("bank"), ...users]))], pick(users)),
   () => call("market", "mint", [pick(ITEMS)], pick(users)),
@@ -37,7 +41,7 @@ const actions = [
     const item = pick(ITEMS), seller = pick(users);
     call("market", "mint", [item], seller);
     call("market", "offer", [item, u(1n + upTo(100n))], seller);
-    call("market", "buy", [item], pick([dep, ...users])); // only the deployer starts with STX
+    call("market", "buy", [item], pick([dep, ...users]));
   },
 ];
 for (let i = 0; i < Number(steps); i++) pick(actions)();
