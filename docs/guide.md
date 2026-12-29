@@ -308,7 +308,7 @@ the declared types aborts, and so does storing such a value. Use `world.Typed s`
 | Turn that into "succeeded or changed nothing" | `Out.Sat.result` |
 | Run the contract inside a proof | `clar_step` for one pass, `clar_run` to split on every open condition |
 | Use a function's proved specification instead of running it | `clar_stop "contract.fn"`, then `Out.Sat.use` |
-| Show what a function can't change | `callN_changesOnly (by decide +kernel) ..`, in [`Clarity/Effects.lean`](../Clarity/Effects.lean) |
+| Show what a function can't change | `callN_changesOnly (by decide +kernel) ..`, in [`Clarity/Effects.lean`](../Clarity/Effects.lean). On a chain with other contracts that aren't known, `callN_changesOnly_append` in [`Clarity/Always.lean`](../Clarity/Always.lean) |
 | Extend a fact about some functions to all that call them | `callN_staysWithin (by decide +kernel)`, also in [`Clarity/Effects.lean`](../Clarity/Effects.lean) |
 | Show who a function works for | `contractCall_only (by decide +kernel)`, in [`Clarity/Guards.lean`](../Clarity/Guards.lean). [More below](#show-who-a-function-works-for) |
 | Say that a token is a correct standard token (SIP-010), and use that | `Sip010` and `Sip010.transferred`, in [`Clarity/Token.lean`](../Clarity/Token.lean). [More below](#use-a-standard-token) |
