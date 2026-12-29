@@ -1,3 +1,4 @@
+import Clarity.Always
 import Examples.Coin
 
 /-!
@@ -126,6 +127,12 @@ theorem bank_changes (f : String) (hf : f ∈ ["deposit", "withdraw"]) (d : Nat)
     (callN world d true ctx bank f args s).Keeps [.var bank "total", .map bank "balances", .ft coin "coin"] s := by
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hf
   rcases hf with rfl | rfl <;> exact callN_changesOnly (by decide +kernel) ..
+
+/-- The same on a chain that also has any other contracts `o`. The source check is still only about `world`. -/
+theorem bank_changes_anywhere (o : World) (f : String) (hf : f ∈ ["deposit", "withdraw"]) (d : Nat) (ctx : Ctx) (args : List Value) (s : State) :
+    (callN (world ++ o) d true ctx bank f args s).Keeps [.var bank "total", .map bank "balances", .ft coin "coin"] s := by
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hf
+  rcases hf with rfl | rfl <;> exact callN_changesOnly_append (by decide +kernel) ..
 
 /-! ## Any number of calls -/
 
@@ -256,3 +263,4 @@ check_axioms Examples.always_solvent
 check_axioms Examples.solvent_at_first
 check_axioms Examples.can_withdraw
 check_axioms Examples.bank_changes
+check_axioms Examples.bank_changes_anywhere
