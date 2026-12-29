@@ -88,7 +88,7 @@ end
 
 /-- What `m` allows keeps `P`, in the contract `me` and for the senders `who`. -/
 structure Mild.Keeps (m : Mild) (me : Principal) (who : Principal → Prop) (h : Caller) (P : State → Prop) : Prop where
-  op : ∀ ctx o vs s, ctx.self = me → m.op o = true → P s → (evalOp ctx o vs s).Then P
+  op : ∀ ctx o vs s, ctx.self = me → who ctx.sender → m.op o = true → P s → (evalOp ctx o vs s).Then P
   clear : ∀ s, P s → P s.clearMoved
   add : ∀ s t, P s → P (s.addMoved t)
   own : ∀ ctx f vs s, ctx.self = me → who ctx.sender → m.own f = true → P s → (h false ctx me f vs s).Then P
@@ -136,7 +136,7 @@ theorem eval_then (ctx : Ctx) (hc : ctx.self = me) (hw : who ctx.sender) (env : 
       · trivial
   | .op _ es, s, he, hs => by
     simp only [Expr.mild, Bool.and_eq_true] at he
-    exact (evalArgs_then ctx hc hw env es s he.2 hs).step fun _ _ ht => hm.op _ _ _ _ hc he.1 ht
+    exact (evalArgs_then ctx hc hw env es s he.2 hs).step fun _ _ ht => hm.op _ _ _ _ hc hw he.1 ht
   | .tuple _ es, s, he, hs => (evalArgs_then ctx hc hw env es s he hs).step fun _ _ ht => ht
   | .tryE a, s, he, hs => (eval_then ctx hc hw env a s he hs).step fun _ _ ht => by split <;> first | exact ht | trivial
   | .unwrapE a b, s, he, hs | .unwrapErrE a b, s, he, hs => by
@@ -417,7 +417,7 @@ theorem quiet_keeps {w o : World} {cells : List Cell} {I : State → Prop} {who 
     have hc : (callee inter ctx p).self = p := by cases inter <;> simp_all [callee]
     have hs' : who (callee inter ctx p).sender := by cases inter <;> exact hs
     refine eval_then (m := quietly w cells act fns p) (me := p) (who := who) (P := Holds w I) ?_ _ hc hs' _ _ s hf hJ
-    refine ⟨fun ctx o vs s hc ho h => ?_, fun s h => h.quiet hI (.clearMoved .refl), fun s t h => h.quiet hI (.addMoved .refl),
+    refine ⟨fun ctx o vs s hc hs ho h => ?_, fun s h => h.quiet hI (.clearMoved .refl), fun s t h => h.quiet hI (.addMoved .refl),
       fun ctx f vs s hc hs hf h => ih _ _ _ _ _ _ (.inr hc) (of_decide_eq_true hf) hs h, fun ctx q g vs s _ hs hg h => ?_, fun ctx q g vs s _ hs hg hn h => ?_, fun h => ha h p⟩
     · simp only [quietly, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at ho
       subst hc; exact h.op hI ho.1 ho.2
@@ -471,7 +471,7 @@ theorem callN_always {w : World} {cells : List Cell} {I : State → Prop} {depth
       have hc : (callee inter ctx p).self = p := by cases inter <;> simp_all [callee]
       have hs' : who (callee inter ctx p).sender := by cases inter <;> exact hs
       refine eval_then (m := .all) (me := p) (who := who) (P := Holds w I) ?_ _ hc hs' _ _ s (Expr.mild_all _) hJ
-      refine ⟨fun ctx o vs s hc _ h => .of_leaves ?_, fun s h => h.quiet hI (.clearMoved .refl), fun s t h => h.quiet hI (.addMoved .refl),
+      refine ⟨fun ctx o vs s hc hs _ h => .of_leaves ?_, fun s h => h.quiet hI (.clearMoved .refl), fun s t h => h.quiet hI (.addMoved .refl),
         fun ctx f vs s hc hs _ h => ih _ _ _ _ _ _ (.inr ⟨hp, hc⟩) hs h, fun ctx q f vs s _ hs _ h => ih _ _ _ _ _ _ (.inl rfl) hs h,
         fun ctx q f vs s _ hs _ _ h => ih _ _ _ _ _ _ (.inl rfl) hs h, fun _ => hw p hp⟩
       exact (evalOp_leaves (.changedOnly (o.writes ctx.self)) (fun _ => id) .refl).imp fun t ht => h.outside hI hp (hc ▸ ht)
