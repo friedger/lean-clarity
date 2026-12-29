@@ -11,6 +11,9 @@ while one of these waits for them.
 `Reached.always` proves a property `I` of all these states from one step at a time: `I` holds after deployment, it only depends on
 some `cells` of `w`, time doesn't break it, and neither does any public function of `w`, on its own. For calls to `o` on the way,
 a function has to restore `I` first. The proof of a function can then take it that `I` still holds when `o` returns.
+
+`ReachedStx.always` does the same for a property that also depends on the STX of some contracts of `w`, such as that a vault holds what it
+has recorded. Others can only raise that balance: STX leaves an account only when it is `tx-sender`. Stacking is what this leaves out, see `ReachedStx`.
 -/
 namespace Clarity
 
@@ -329,6 +332,36 @@ structure About (w : World) (cells : List Cell) (I : State → Prop) : Prop wher
   own : ∀ c ∈ cells, ∃ p ∈ w.map (·.id), c.owner = some p
   same : ∀ s t, Same cells s t → I s → I t
 
+/-- From `s` to `t`, the STX of these accounts hasn't gone down. -/
+def StxKept (held : List Principal) (s t : State) : Prop := ∀ p ∈ held, s.stx p ≤ t.stx p
+
+/-- As `About`, for a property that also depends on the STX of the accounts `held`: it stays true if these get more. -/
+structure AboutStx (w : World) (cells : List Cell) (held : List Principal) (I : State → Prop) : Prop where
+  own : ∀ c ∈ cells, ∃ p ∈ w.map (·.id), c.owner = some p
+  same : ∀ s t, Same cells s t → StxKept held s t → I s → I t
+
+theorem About.toStx {w : World} {cells : List Cell} {I : State → Prop} (h : About w cells I) : AboutStx w cells [] I :=
+  ⟨h.own, fun s t hs _ => h.same s t hs⟩
+
+/-- No built-in takes STX from an account that isn't `tx-sender`. -/
+theorem evalOp_stxKept {held : List Principal} {ctx : Ctx} {o : Op} {vs : List Value} {s : State} (hw : ctx.sender ∉ held) :
+    (evalOp ctx o vs s).Leaves (StxKept held s) := by
+  by_cases hx : Cell.stx ∈ o.writes ctx.self
+  · cases o <;> simp [Op.writes] at hx
+    all_goals
+      unfold evalOp
+      split
+      all_goals try contradiction
+      all_goals (repeat' split)
+      all_goals first
+        | trivial
+        | exact fun _ _ => Nat.le_refl _
+        | (intro p hp
+           have : p ≠ ctx.sender := fun e => hw (e ▸ hp)
+           simp_all [State.setStx, State.setStxSupply, State.moveStx]
+           try (split <;> simp_all))
+  · exact (evalOp_leaves (.changedOnly (o.writes ctx.self)) (fun _ => id) .refl).imp fun t ht p _ => by rw [ht.stx hx]; exact Nat.le_refl _
+
 /-- What is kept: the storage has its declared types, and the property holds. -/
 structure Holds (w : World) (I : State → Prop) (s : State) : Prop where
   typed : w.Typed s
@@ -359,15 +392,15 @@ theorem World.Fits.outside {w : World} {self : Principal} (hs : self ∉ w.map (
   · have hp : p ∈ w.map (·.id) := by simp only [World.nftType, Option.bind_eq_some_iff] at ht; exact contract_ids ht.choose_spec.1
     rw [hc.nft p n (not_written hs _ ⟨p, hp, rfl⟩)] at hv; exact h.nfts p n t' i q ht hv
 
-theorem Holds.outside {w : World} {cells : List Cell} {I : State → Prop} (hI : About w cells I) {self : Principal} (hs : self ∉ w.map (·.id)) {o : Op}
-    {s t : State} (h : Holds w I s) (hc : ChangedOnly (o.writes self) s t) : Holds w I t := by
-  refine ⟨⟨h.typed.toFits.outside hs hc, fun p n t' ht => ?_⟩, hI.same s t (hc.same fun c hm => not_written hs c (hI.own c hm)) h.holds⟩
+theorem Holds.outside {w : World} {cells : List Cell} {held : List Principal} {I : State → Prop} (hI : AboutStx w cells held I) {self : Principal} (hs : self ∉ w.map (·.id)) {o : Op}
+    {s t : State} (h : Holds w I s) (hc : ChangedOnly (o.writes self) s t) (hk : StxKept held s t) : Holds w I t := by
+  refine ⟨⟨h.typed.toFits.outside hs hc, fun p n t' ht => ?_⟩, hI.same s t (hc.same fun c hm => not_written hs c (hI.own c hm)) hk h.holds⟩
   have hp : p ∈ w.map (·.id) := by simp only [World.varType, Option.bind_eq_some_iff] at ht; exact World.contract_ids ht.choose_spec.1
   rw [hc.var p n (not_written hs _ ⟨p, hp, rfl⟩)]; exact h.typed.set p n t' ht
 
-theorem Holds.quiet {w : World} {cells : List Cell} {I : State → Prop} (hI : About w cells I) {s t : State} (h : Holds w I s) (hc : ChangedOnly [] s t) : Holds w I t :=
+theorem Holds.quiet {w : World} {cells : List Cell} {held : List Principal} {I : State → Prop} (hI : AboutStx w cells held I) {s t : State} (h : Holds w I s) (hc : ChangedOnly [] s t) : Holds w I t :=
   ⟨h.typed.congr (by funext p n; exact hc.var p n (by simp)) (by funext p n; exact hc.map p n (by simp)) (by funext p n; exact hc.nft p n (by simp)),
-    hI.same s t (hc.same (by simp)) h.holds⟩
+    hI.same s t (hc.same (by simp)) (fun p _ => by rw [hc.stx (by simp)]; exact Nat.le_refl _) h.holds⟩
 
 /-! ## Functions that can't touch the property -/
 
@@ -387,16 +420,18 @@ def allQuiet (w : World) (cells : List Cell) (act : Bool) (fns : List Fn) : Bool
     | some fd => fd.body.mild (quietly w cells act fns p)
     | none => false
 
-theorem Holds.op {w : World} {cells : List Cell} {I : State → Prop} (hI : About w cells I) {ctx : Ctx} {o : Op} {vs : List Value} {s : State}
-    (hd : w.opAsDeclared ctx.self o = true) (hc : ∀ c ∈ o.writes ctx.self, c ∉ cells) (h : Holds w I s) : (evalOp ctx o vs s).Then (Holds w I) := by
+theorem Holds.op {w : World} {cells : List Cell} {held : List Principal} {I : State → Prop} (hI : AboutStx w cells held I) {ctx : Ctx} {o : Op} {vs : List Value} {s : State}
+    (hd : w.opAsDeclared ctx.self o = true) (hc : ∀ c ∈ o.writes ctx.self, c ∉ cells) (hw : ctx.sender ∉ held) (h : Holds w I s) : (evalOp ctx o vs s).Then (Holds w I) := by
   have h1 := (World.typed_kept w).op ctx o vs s hd h.typed
   have h2 : (evalOp ctx o vs s).Leaves (ChangedOnly (o.writes ctx.self) s) := evalOp_leaves (.changedOnly _) (fun _ => id) .refl
-  generalize evalOp ctx o vs s = r at h1 h2
+  have h3 := evalOp_stxKept (o := o) (vs := vs) (s := s) hw
+  generalize evalOp ctx o vs s = r at h1 h2 h3
   cases r <;> first
-    | exact ⟨h1, hI.same _ _ (h2.same fun c hm hw => hc c hw hm) h.holds⟩
+    | exact ⟨h1, hI.same _ _ (h2.same fun c hm hw => hc c hw hm) h3 h.holds⟩
     | trivial
 
-theorem quiet_keeps {w o : World} {cells : List Cell} {I : State → Prop} {who : Principal → Prop} (hI : About w cells I) {act : Bool}
+theorem quiet_keeps {w o : World} {cells : List Cell} {held : List Principal} {I : State → Prop} {who : Principal → Prop} (hI : AboutStx w cells held I)
+    (hn : ∀ p, who p → p ∉ held) {act : Bool}
     (ha : act = true → ∀ p, who p) {fns : List Fn} (hq : allQuiet w cells act fns = true) : ∀ d, (∀ e < d, CallsKeep who (Holds w I) (callN (w ++ o) e)) →
     ∀ (inter : Bool) (ctx : Ctx) (p : Principal) (f : String) (args : List Value) (s : State), (inter = true ∨ ctx.self = p) → (p, f) ∈ fns → who ctx.sender → Holds w I s →
       (callN (w ++ o) d inter ctx p f args s).Then (Holds w I) := by
@@ -420,7 +455,7 @@ theorem quiet_keeps {w o : World} {cells : List Cell} {I : State → Prop} {who 
     refine ⟨fun ctx o vs s hc hs ho h => ?_, fun s h => h.quiet hI (.clearMoved .refl), fun s t h => h.quiet hI (.addMoved .refl),
       fun ctx f vs s hc hs hf h => ih _ _ _ _ _ _ (.inr hc) (of_decide_eq_true hf) hs h, fun ctx q g vs s _ hs hg h => ?_, fun ctx q g vs s _ hs hg hn h => ?_, fun h => ha h p⟩
     · simp only [quietly, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at ho
-      subst hc; exact h.op hI ho.1 ho.2
+      subst hc; exact h.op hI ho.1 ho.2 (hn _ hs)
     · simp only [quietly, Bool.or_eq_true, decide_eq_true_eq] at hg
       rcases hg with _ | hg
       · exact hh d (by omega) _ _ _ _ _ hs h
@@ -432,9 +467,10 @@ def Steps (w : World) (depth : Nat) (who : Principal → Prop) (I : State → Pr
   ∀ (o : World) (D : Nat), CallsKeep who (Holds w I) (callN (w ++ o) D) → ∀ c ∈ w, ∀ x ∈ c.fns, x.2.kind = .pub → (c.id, x.1) ∉ quiet → ∀ ctx args s,
     who ctx.sender → Holds w I s → (openCall (w ++ o) (within (w ++ o) w.ids (callN (w ++ o) D) depth) true ctx c.id x.1 args s).Then (Holds w I)
 
-/-- **If each public function of `w` keeps the property, so does every call to any contract**, however these call each other. -/
-theorem callN_always {w : World} {cells : List Cell} {I : State → Prop} {depth : Nat} {who : Principal → Prop} (hI : About w cells I)
-    {act : Bool} {quiet : List Fn}
+/-- **If each public function of `w` keeps the property, so does every call to any contract**, however these call each other. A call to
+others is only covered if its sender isn't one of `held` (`hn`), as it could spend that account's STX. -/
+theorem callN_alwaysStx {w : World} {cells : List Cell} {held : List Principal} {I : State → Prop} {depth : Nat} {who : Principal → Prop}
+    (hI : AboutStx w cells held I) (hn : ∀ p, who p → p ∉ held) {act : Bool} {quiet : List Fn}
     (hw : ∀ p, p ∉ w.ids → who p) (ha : act = true → ∀ p, who p) (hq : allQuiet w cells act quiet = true) (step : Steps w depth who I quiet) (o : World) : ∀ (D : Nat) (inter : Bool) (ctx : Ctx) (p : Principal) (f : String) (args : List Value)
       (s : State), (inter = true ∨ p ∉ w.map (·.id) ∧ ctx.self = p) → who ctx.sender → Holds w I s → (callN (w ++ o) D inter ctx p f args s).Then (Holds w I) := by
   intro D
@@ -446,7 +482,7 @@ theorem callN_always {w : World} {cells : List Cell} {I : State → Prop} {depth
     replace ih := ih D (by omega)
     intro inter ctx p f args s hi hs hJ
     by_cases hm : inter = true ∧ (p, f) ∈ quiet
-    · exact quiet_keeps hI ha hq (D + 1) all _ _ _ _ _ _ (.inl hm.1) hm.2 hs hJ
+    · exact quiet_keeps hI hn ha hq (D + 1) all _ _ _ _ _ _ (.inl hm.1) hm.2 hs hJ
     rw [callN_open]
     by_cases hp : p ∈ w.map (·.id)
     · obtain rfl : inter = true := hi.resolve_right fun h => h.1 hp
@@ -474,7 +510,17 @@ theorem callN_always {w : World} {cells : List Cell} {I : State → Prop} {depth
       refine ⟨fun ctx o vs s hc hs _ h => .of_leaves ?_, fun s h => h.quiet hI (.clearMoved .refl), fun s t h => h.quiet hI (.addMoved .refl),
         fun ctx f vs s hc hs _ h => ih _ _ _ _ _ _ (.inr ⟨hp, hc⟩) hs h, fun ctx q f vs s _ hs _ h => ih _ _ _ _ _ _ (.inl rfl) hs h,
         fun ctx q f vs s _ hs _ _ h => ih _ _ _ _ _ _ (.inl rfl) hs h, fun _ => hw p hp⟩
-      exact (evalOp_leaves (.changedOnly (o.writes ctx.self)) (fun _ => id) .refl).imp fun t ht => h.outside hI hp (hc ▸ ht)
+      have h1 : (evalOp ctx o vs s).Leaves (ChangedOnly (o.writes ctx.self) s) := evalOp_leaves (.changedOnly _) (fun _ => id) .refl
+      have h2 := evalOp_stxKept (o := o) (vs := vs) (s := s) (hn _ hs)
+      generalize evalOp ctx o vs s = r at h1 h2
+      cases r <;> first | exact h.outside hI hp (hc ▸ h1) h2 | trivial
+
+/-- `callN_alwaysStx` for a property that doesn't depend on STX. -/
+theorem callN_always {w : World} {cells : List Cell} {I : State → Prop} {depth : Nat} {who : Principal → Prop} (hI : About w cells I)
+    {act : Bool} {quiet : List Fn}
+    (hw : ∀ p, p ∉ w.ids → who p) (ha : act = true → ∀ p, who p) (hq : allQuiet w cells act quiet = true) (step : Steps w depth who I quiet) (o : World) : ∀ (D : Nat) (inter : Bool) (ctx : Ctx) (p : Principal) (f : String) (args : List Value)
+      (s : State), (inter = true ∨ p ∉ w.map (·.id) ∧ ctx.self = p) → who ctx.sender → Holds w I s → (callN (w ++ o) D inter ctx p f args s).Then (Holds w I) :=
+  callN_alwaysStx hI.toStx (fun _ _ => List.not_mem_nil) hw ha hq step o
 
 /-! ## Everything that the chain can get to -/
 
@@ -617,11 +663,29 @@ inductive Reached (w o : World) : State → Prop
 
 theorem World.Typed.later {w : World} {s t : State} (h : w.Typed s) (l : Later s t) : w.Typed t := h.congr l.storage.1 l.storage.2.1 l.storage.2.2.2.2
 
-/-- **What holds in every state that the chain can get to.** -/
-theorem Reached.always {w : World} {cells : List Cell} {I : State → Prop} {depth : Nat} {who : Principal → Prop} (hI : About w cells I) {act : Bool} {quiet : List Fn}
+/-- As `Reached`, but between two transactions the STX of the contracts `held` doesn't go down.
+
+`Later` lets every balance change, which covers mining and stacking. A contract's STX does go down without a call to it if the contract has
+delegated it for stacking: what is locked can't be spent, and isn't part of the balance. **So this is an assumption about the contracts in `held`:
+that they don't stack.** It is a fact for a contract that never calls the stacking contract, nor lets another one act for it. -/
+inductive ReachedStx (held : List Principal) (w o : World) : State → Prop
+  | deployed {s t d} : Blank w s → Balanced s → World.deployAll (w ++ o) d w s = .ok () t → ReachedStx held w o t
+  | call {s} (d : Nat) (sender p : Principal) (f : String) (args : List Value) : ReachedStx held w o s → sender ∉ w.ids →
+      ReachedStx held w o ((transact (w ++ o) d sender p f args s).result s).2
+  | later {s t} : ReachedStx held w o s → Later s t → StxKept held s t → ReachedStx held w o t
+
+theorem Reached.toStx {w o : World} {s : State} (h : Reached w o s) : ReachedStx [] w o s := by
+  induction h with
+  | deployed h1 h2 h3 => exact .deployed h1 h2 h3
+  | call d sender p f args _ hs ih => exact .call d sender p f args ih hs
+  | later _ l ih => exact .later ih l fun _ h => by cases h
+
+/-- **What holds in every state that the chain can get to**, also of the STX of the contracts `held`, if they don't stack it. -/
+theorem ReachedStx.always {w : World} {cells : List Cell} {held : List Principal} {I : State → Prop} {depth : Nat} {who : Principal → Prop}
+    (hI : AboutStx w cells held I) (hn : ∀ p, who p → p ∉ held) {act : Bool} {quiet : List Fn}
     (hw : ∀ p, p ∉ w.ids → who p) (ha : act = true → ∀ p, who p) (hq : allQuiet w cells act quiet = true) (step : Steps w depth who I quiet)
-    (hl : ∀ s t, w.Typed s → Later s t → I s → I t) {o : World}
-    (hd : w.asDeclared = true) (ho : ∀ c ∈ o, c.id ∉ w.ids) (h0 : ∀ d s, Blank w s → (World.deployAll (w ++ o) d w s).Then I) {s : State} (h : Reached w o s) :
+    (hl : ∀ s t, w.Typed s → Later s t → StxKept held s t → I s → I t) {o : World}
+    (hd : w.asDeclared = true) (ho : ∀ c ∈ o, c.id ∉ w.ids) (h0 : ∀ d s, Blank w s → (World.deployAll (w ++ o) d w s).Then I) {s : State} (h : ReachedStx held w o s) :
     Holds w I s ∧ Balanced s := by
   induction h with
   | deployed hb h1 h2 =>
@@ -639,8 +703,16 @@ theorem Reached.always {w : World} {cells : List Cell} {I : State → Prop} {dep
   | call d sender p f args _ hs ih =>
     refine ⟨Out.Then.result ?_ ih.1, ih.2.transact⟩
     unfold transact; split
-    · exact callN_always hI hw ha hq step o d _ _ _ _ _ _ (.inl rfl) (hw _ hs) ih.1
+    · exact callN_alwaysStx hI hn hw ha hq step o d _ _ _ _ _ _ (.inl rfl) (hw _ hs) ih.1
     · trivial
-  | later _ l ih => exact ⟨⟨ih.1.typed.later l, hl _ _ ih.1.typed l ih.1.holds⟩, l.balanced⟩
+  | later _ l hk ih => exact ⟨⟨ih.1.typed.later l, hl _ _ ih.1.typed l hk ih.1.holds⟩, l.balanced⟩
+
+/-- **What holds in every state that the chain can get to.** -/
+theorem Reached.always {w : World} {cells : List Cell} {I : State → Prop} {depth : Nat} {who : Principal → Prop} (hI : About w cells I) {act : Bool} {quiet : List Fn}
+    (hw : ∀ p, p ∉ w.ids → who p) (ha : act = true → ∀ p, who p) (hq : allQuiet w cells act quiet = true) (step : Steps w depth who I quiet)
+    (hl : ∀ s t, w.Typed s → Later s t → I s → I t) {o : World}
+    (hd : w.asDeclared = true) (ho : ∀ c ∈ o, c.id ∉ w.ids) (h0 : ∀ d s, Blank w s → (World.deployAll (w ++ o) d w s).Then I) {s : State} (h : Reached w o s) :
+    Holds w I s ∧ Balanced s :=
+  ReachedStx.always hI.toStx (fun _ _ => List.not_mem_nil) hw ha hq step (fun s t h l _ => hl s t h l) hd ho h0 h.toStx
 
 end Clarity

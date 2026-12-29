@@ -20,6 +20,9 @@ namespace Clarity
 /-- An error, or `none`: what `try!` stops at. -/
 def Value.Refusal (v : Value) : Prop := v = .none ∨ ∃ e, v = .err e
 
+theorem Value.Refusal.not_true {v : Value} (h : v.Refusal) : v ≠ .bool true := by
+  rcases h with rfl | ⟨_, rfl⟩ <;> exact nofun
+
 /-- The run did not succeed: it gave an error or `none`, or was cut short. -/
 def Out.Fails : Out Value → Prop
   | .ok v _ | .ret v _ => v.Refusal
@@ -59,18 +62,21 @@ inductive Key where
   | listed (contract : Principal) (name : String)
   /-- A map with an entry for the address. -/
   | entry (contract : Principal) (map : String)
+  /-- A map whose entry for the address is `true`. -/
+  | flag (contract : Principal) (map : String)
 deriving DecidableEq, Repr
 
 /-- A map's key that is the address, or a tuple with it. -/
 def Value.names (x : Principal) (k : Value) : Prop := k = .principal x ∨ ∃ fs n, k = .tuple fs ∧ (n, .principal x) ∈ fs
 
-/-- The key lets `x` through, in state `s`: it is that address, or its list or map has it. An entry may say anything, also `false`. -/
+/-- The key lets `x` through, in state `s`: it is that address, or its list or map has it. For `entry`, that may say anything, also `false`. -/
 def Key.Admits (s : State) (x : Principal) : Key → Prop
   | .var p n => s.var p n = some (.principal x)
   | .address p => p = x
   | .field p n f => ∃ fs, s.var p n = some (.tuple fs) ∧ lookup fs f = some (.principal x)
   | .listed p n => ∃ l, s.var p n = some (.list l) ∧ .principal x ∈ l
   | .entry p m => ∃ k, k.names x ∧ s.map p m k ≠ none
+  | .flag p m => ∃ k, k.names x ∧ s.map p m k = some (.bool true)
 
 /-- What lets an address through: being let through by a key, or accepted by a check, a function that gets it as its first argument. -/
 structure Guard where
@@ -105,7 +111,7 @@ def Expr.isWho (N : Names) : Expr → Bool
 
 /-- What is shown of an expression, for an address that the guard doesn't let through. -/
 inductive Goal where
-  /-- It is false, or an error or `none`, and has changed nothing. -/
+  /-- It isn't `true`, so no condition is met by it, and it has changed nothing. -/
   | no
   /-- It is an error or `none`, and has changed nothing. -/
   | absent
@@ -168,14 +174,26 @@ def comparesKey (self : Principal) (N : Names) : Op → List Expr → Bool
   | .isEq, [a, b] => (a.isWho N && b.isKey w G self N) || (a.isKey w G self N && b.isWho N)
   | _, _ => false
 
+/-- A map's key that is the address, or a tuple with it. -/
+def Expr.isMapKey (self : Principal) (N : Names) : Expr → Bool
+  | .tuple ns es => es.all (·.onlyReads w closed self) && decide (ns.length = es.length ∧ ns.Nodup) && es.any (·.isWho N)
+  | a => a.isWho N
+
+/-- The entry for the address in a map where one of the guard's keys asks for `true`. -/
+def Expr.readsFlag (self : Principal) (N : Names) : Expr → Bool
+  | .op (.mapGet m _) [a] => a.isMapKey w closed self N && decide (.flag self m ∈ G.keys)
+  | _ => false
+
+def Expr.isSomeTrue : Expr → Bool
+  | .lit (.some (.bool true)) | .op .mkSome [.lit (.bool true)] => true
+  | _ => false
+
 /-- The address is looked up in one of the guard's lists or maps. -/
 def looksUp (self : Principal) (N : Names) : Op → List Expr → Bool
   | .pure .indexOf, [l, a] => a.isWho N && match l.reads N with
     | some n => decide (.listed self n ∈ G.keys)
     | none => false
-  | .mapGet m _, [.tuple ns es] => es.all (·.onlyReads w closed self) && decide (ns.length = es.length ∧ ns.Nodup) && es.any (·.isWho N) &&
-      decide (.entry self m ∈ G.keys)
-  | .mapGet m _, [a] => a.isWho N && decide (.entry self m ∈ G.keys)
+  | .mapGet m _, [a] => a.isMapKey w closed self N && decide (.entry self m ∈ G.keys)
   | _, _ => false
 
 /-- One of the guard's checks gets the address. -/
@@ -217,10 +235,11 @@ def Expr.stops (sub : Claims) (self : Principal) (k : Goal) (N : Names) : Expr �
       ((decide (k = .fails) && isCheck G N (p, f) es) ||
         (decide (k ≠ .ends) && sub k p f { N with caller := false } (es.map (·.isWho N)))))
   | _ => false
-/-- A built-in that asks whether something is there, and it isn't. -/
+/-- A built-in that asks whether something is there, and it isn't, or whether it is `true`. -/
 def opStops (sub : Claims) (self : Principal) (k : Goal) (N : Names) : Op → List Expr → Bool
   | .isSome, [e] => decide (k = .no) && e.stops sub self .absent N
-  | .defaultTo, [.lit (.bool false), e] => decide (k = .no) && e.stops sub self .absent N
+  | .defaultTo, [.lit (.bool false), e] => decide (k = .no) && (e.stops sub self .absent N || e.readsFlag w closed G self N)
+  | .isEq, [a, b] => decide (k = .no) && ((a.isSomeTrue && b.readsFlag w closed G self N) || (a.readsFlag w closed G self N && b.isSomeTrue))
   | .get f, [.op .defaultTo [d, e]] => decide (k = .no) && d.isFalseAt f && e.stops sub self .absent N
   | .get _, [e] => k.mayRefuse && e.stops sub self .absent N
   | .unwrapPanic, [e] => (k.mayEnd && e.stops sub self .fails N) || e.stops sub self .absent N
@@ -473,7 +492,7 @@ structure Guard.Stops (w : World) (G : Guard) (X : Principal → Prop) (s : Stat
 
 /-- What each goal says of a run that started in a state that agrees with `s0`. -/
 def Out.Reaches (s0 : State) : Goal → Out Value → Prop
-  | .no, .ok v t => (v = .bool false ∨ v.Refusal) ∧ ChangedOnly [] s0 t
+  | .no, .ok v t => v ≠ .bool true ∧ ChangedOnly [] s0 t
   | .no, .ret v t => v.Refusal ∧ ChangedOnly [] s0 t
   | .absent, .ok v t | .absent, .ret v t => v.Refusal ∧ ChangedOnly [] s0 t
   | .no, _ | .absent, _ => True
@@ -705,7 +724,7 @@ theorem compares_no (hG : ∀ k ∈ G.keys, ∀ x, X x → ¬ k.Admits s0 x) (hN
       have r := key_eval (d := d) hG hN h2 hs
       revert r
       cases eval ⟨callN w d, w.fit⟩ ctx env b s with
-      | ok v t => rintro ⟨hv, rfl⟩; exact ⟨.inl (by simp [allEq, show ¬ Value.principal x = v from fun e => hv ⟨x, hx, e.symm⟩]), hs⟩
+      | ok v t => rintro ⟨hv, rfl⟩; exact ⟨by simp [allEq, show ¬ Value.principal x = v from fun e => hv ⟨x, hx, e.symm⟩], hs⟩
       | ret => exact False.elim
       | abort | stuck => exact fun _ => trivial
     · have r := key_eval (d := d) hG hN h1 hs
@@ -716,7 +735,7 @@ theorem compares_no (hG : ∀ k ∈ G.keys, ∀ x, X x → ¬ k.Admits s0 x) (hN
         simp only [Out.bind]
         obtain ⟨x, hx, e⟩ := who_eval (h := ⟨callN w d, w.fit⟩) hN h2 t
         rw [e]
-        exact ⟨.inl (by simp [allEq, show ¬ v = Value.principal x from fun e => hv ⟨x, hx, e⟩]), hs⟩
+        exact ⟨by simp [allEq, show ¬ v = Value.principal x from fun e => hv ⟨x, hx, e⟩], hs⟩
       | ret => exact False.elim
       | abort | stuck => exact fun _ => trivial
   · exact absurd he Bool.false_ne_true
@@ -748,9 +767,12 @@ theorem Out.Reaches.no {k : Goal} {r : Out Value} {f g : State → Out Value} (h
       | _ => .stuck (.illTyped "condition")).Reaches s0 k := by
   cases r with
   | ok v t =>
-    obtain ⟨rfl | rfl | ⟨e, rfl⟩, ht⟩ := hr
-    · exact hg t ht
-    all_goals cases k <;> trivial
+    obtain ⟨hv, ht⟩ := hr
+    cases v with
+    | bool b => cases b with
+      | false => exact hg t ht
+      | true => exact absurd rfl hv
+    | _ => cases k <;> trivial
   | ret v t => cases k <;> first | exact hr | exact hr.1
   | abort | stuck => cases k <;> trivial
 
@@ -857,6 +879,63 @@ theorem marked_field : ∀ {ns : List String} {es : List Expr} {vs : List Value}
     · have ⟨m, x, hx, hm1, hm2⟩ := marked_field (by simpa using hl) (by simpa using hv) (List.nodup_cons.mp hn).2 hw hm.2
       exact ⟨m, x, hx, by simp [hm1], insertField_mem (fun e => (List.nodup_cons.mp hn).1 (by rw [← e]; exact hm1)) hm2⟩
 
+theorem mapKey_run (hN : N.Good s0 ctx env X) {a : Expr} (he : a.isMapKey w closed ctx.self N = true) {s : State} (hs : ChangedOnly [] s0 s) :
+    match eval ⟨callN w d, w.fit⟩ ctx env a s with
+    | .ok k t => (∃ x, X x ∧ k.names x) ∧ ChangedOnly [] s0 t
+    | .ret v t => v.Refusal ∧ ChangedOnly [] s0 t
+    | _ => True := by
+  unfold Expr.isMapKey at he
+  split at he
+  · rename_i ns es
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at he
+    obtain ⟨⟨ha, hl, hn⟩, hw⟩ := he
+    have r := args_run (d := d) hN es s ha hs
+    simp only [eval]
+    revert r
+    cases hv : evalArgs ⟨callN w d, w.fit⟩ ctx env es s with
+    | ok vs u =>
+      intro r
+      have ⟨n, x, hx, _, hf⟩ := marked_field hl (evalArgs_length es s u vs hv).symm hn hw (r.2.2 vs u rfl)
+      exact ⟨⟨x, hx, .inr ⟨_, n, rfl, hf⟩⟩, r.2.1⟩
+    | ret v u => exact fun r => ⟨r.1, r.2.1⟩
+    | abort | stuck => exact fun _ => trivial
+  · obtain ⟨x, hx, e⟩ := who_eval (h := ⟨callN w d, w.fit⟩) hN he s
+    rw [e]; exact ⟨⟨x, hx, .inl rfl⟩, hs⟩
+
+/-- An entry that isn't `true`. -/
+theorem readsFlag_run (hG : ∀ k ∈ G.keys, ∀ x, X x → ¬ k.Admits s0 x) (hN : N.Good s0 ctx env X) {e : Expr}
+    (he : e.readsFlag w closed G ctx.self N = true) {s : State} (hs : ChangedOnly [] s0 s) :
+    match eval ⟨callN w d, w.fit⟩ ctx env e s with
+    | .ok v t => v ≠ .some (.bool true) ∧ ChangedOnly [] s0 t
+    | .ret v t => v.Refusal ∧ ChangedOnly [] s0 t
+    | _ => True := by
+  unfold Expr.readsFlag at he
+  split at he
+  · rename_i m t a
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at he
+    have r := mapKey_run (d := d) hN he.1 hs
+    simp only [eval, evalArgs]
+    revert r
+    cases eval ⟨callN w d, w.fit⟩ ctx env a s with
+    | ok k u =>
+      rintro ⟨⟨x, hx, hk⟩, hu⟩
+      simp only [Out.bind, evalOp]
+      by_cases ht : t.holds k = true
+      · rw [ite_eq_left ht]
+        cases hv : u.map ctx.self m k with
+        | some v =>
+          rw [hu.map _ _ List.not_mem_nil] at hv
+          exact ⟨fun e => hG _ he.2 x hx ⟨k, hk, by cases e; exact hv⟩, hu⟩
+        | none => exact ⟨nofun, hu⟩
+      · rw [ite_eq_right ht]; trivial
+    | ret => exact id
+    | abort | stuck => exact fun _ => trivial
+  · exact absurd he Bool.false_ne_true
+
+theorem isSomeTrue_eval {h : Handler} {e : Expr} (he : e.isSomeTrue = true) (s : State) : eval h ctx env e s = .ok (.some (.bool true)) s := by
+  unfold Expr.isSomeTrue at he
+  split at he <;> first | rfl | exact absurd he Bool.false_ne_true
+
 theorem looksUp_absent (hG : ∀ k ∈ G.keys, ∀ x, X x → ¬ k.Admits s0 x) (hN : N.Good s0 ctx env X) {o : Op} {es : List Expr}
     (he : looksUp w closed G ctx.self N o es = true) {s : State} (hs : ChangedOnly [] s0 s) :
     (eval ⟨callN w d, w.fit⟩ ctx env (.op o es) s).Reaches s0 .absent := by
@@ -891,24 +970,15 @@ theorem looksUp_absent (hG : ∀ k ∈ G.keys, ∀ x, X x → ¬ k.Admits s0 x) 
           exact ⟨.inl rfl, hs⟩
       · trivial
     · exact absurd he Bool.false_ne_true
-  · rename_i m t ns es
+  · rename_i m t a
     simp only [Bool.and_eq_true, decide_eq_true_eq] at he
-    obtain ⟨⟨⟨ha, hl, hn⟩, hw⟩, hm⟩ := he
-    have r := args_run (d := d) hN es s ha hs
+    have r := mapKey_run (d := d) hN he.1 hs
     simp only [eval, evalArgs]
     revert r
-    cases hv : evalArgs ⟨callN w d, w.fit⟩ ctx env es s with
-    | ok vs u =>
-      intro r
-      have ⟨n, x, hx, _, hf⟩ := marked_field hl (evalArgs_length es s u vs hv).symm hn hw (r.2.2 vs u rfl)
-      exact entry hm hx (.inr ⟨_, n, rfl, hf⟩) r.2.1
-    | ret v u => exact fun r => ⟨r.1, r.2.1⟩
+    cases eval ⟨callN w d, w.fit⟩ ctx env a s with
+    | ok k u => rintro ⟨⟨x, hx, hk⟩, hu⟩; exact entry he.2 hx hk hu
+    | ret => exact id
     | abort | stuck => exact fun _ => trivial
-  · rename_i m t a _
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at he
-    obtain ⟨x, hx, e⟩ := who_eval (h := ⟨callN w d, w.fit⟩) hN he.1 s
-    simp only [eval, evalArgs, e, Out.bind]
-    exact entry he.2 hx (.inl rfl) hs
   · exact absurd he Bool.false_ne_true
 
 theorem isFalseAt_run {h : Handler} {e : Expr} {f : String} (he : e.isFalseAt f = true) (s : State) :
@@ -928,7 +998,7 @@ theorem stops_run (hG : G.Stops w X s0) {sub : Claims} (hsub : sub.True w X s0) 
     rw [Expr.stops] at he
     unfold Goal.lit at he
     split at he
-    · exact ⟨.inl rfl, hs⟩
+    · exact ⟨nofun, hs⟩
     · exact .inr ⟨_, rfl⟩
     · exact .inl rfl
     · exact ⟨.inl rfl, hs⟩
@@ -1056,19 +1126,48 @@ theorem opStops_run (hG : G.Stops w X s0) {sub : Claims} (hsub : sub.True w X s0
     simp only [eval, evalArgs]
     revert r
     cases eval ⟨callN w d, w.fit⟩ ctx env e s with
-    | ok v t => rintro ⟨rfl | ⟨e, rfl⟩, ht⟩ <;> first | trivial | exact ⟨.inl rfl, ht⟩
+    | ok v t => rintro ⟨rfl | ⟨e, rfl⟩, ht⟩ <;> first | trivial | exact ⟨nofun, ht⟩
     | ret => exact id
     | abort | stuck => exact fun _ => trivial
   · rename_i e
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at he
-    obtain ⟨rfl, he⟩ := he
-    have r := stops_run hG hsub e .absent N env s hN he hs
-    simp only [eval, evalArgs, Out.bind]
-    revert r
-    cases eval ⟨callN w d, w.fit⟩ ctx env e s with
-    | ok v t => rintro ⟨rfl | ⟨e, rfl⟩, ht⟩ <;> first | trivial | exact ⟨.inl rfl, ht⟩
-    | ret => exact id
-    | abort | stuck => exact fun _ => trivial
+    simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at he
+    obtain ⟨rfl, he | he⟩ := he
+    · have r := stops_run hG hsub e .absent N env s hN he hs
+      simp only [eval, evalArgs, Out.bind]
+      revert r
+      cases eval ⟨callN w d, w.fit⟩ ctx env e s with
+      | ok v t => rintro ⟨rfl | ⟨e, rfl⟩, ht⟩ <;> first | trivial | exact ⟨nofun, ht⟩
+      | ret => exact id
+      | abort | stuck => exact fun _ => trivial
+    · have r := readsFlag_run (d := d) hG.keys hN he hs
+      simp only [eval, evalArgs, Out.bind]
+      revert r
+      cases eval ⟨callN w d, w.fit⟩ ctx env e s with
+      | ok v t =>
+        rintro ⟨hv, ht⟩
+        cases v with
+        | some v => exact ⟨fun e => hv (by rw [e]), ht⟩
+        | none => exact ⟨nofun, ht⟩
+        | _ => trivial
+      | ret => exact id
+      | abort | stuck => exact fun _ => trivial
+  · rename_i a b
+    simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at he
+    obtain ⟨rfl, ⟨h1, h2⟩ | ⟨h1, h2⟩⟩ := he
+    · have r := readsFlag_run (d := d) hG.keys hN h2 hs
+      simp only [eval, evalArgs, isSomeTrue_eval h1, Out.bind]
+      revert r
+      cases eval ⟨callN w d, w.fit⟩ ctx env b s with
+      | ok v t => rintro ⟨hv, ht⟩; exact ⟨by simp [allEq, Ne.symm hv], ht⟩
+      | ret => exact id
+      | abort | stuck => exact fun _ => trivial
+    · have r := readsFlag_run (d := d) hG.keys hN h1 hs
+      simp only [eval, evalArgs]
+      revert r
+      cases eval ⟨callN w d, w.fit⟩ ctx env a s with
+      | ok v t => rintro ⟨hv, ht⟩; simp only [Out.bind, isSomeTrue_eval h2]; exact ⟨by simp [allEq, hv], ht⟩
+      | ret => exact id
+      | abort | stuck => exact fun _ => trivial
   · rename_i f a e
     simp only [Bool.and_eq_true, decide_eq_true_eq] at he
     obtain ⟨⟨rfl, ha⟩, he⟩ := he
@@ -1079,7 +1178,7 @@ theorem opStops_run (hG : G.Stops w X s0) {sub : Claims} (hsub : sub.True w X s0
     cases eval ⟨callN w d, w.fit⟩ ctx env e s with
     | ok v t =>
       rintro ⟨rfl | ⟨e, rfl⟩, ht⟩
-      · simp only [evalOp, hf]; exact ⟨.inl rfl, ht⟩
+      · simp only [evalOp, hf]; exact ⟨nofun, ht⟩
       · trivial
     | ret => exact id
     | abort | stuck => exact fun _ => trivial
@@ -1159,12 +1258,12 @@ theorem fnStops_true (hG : G.Stops w X s0) : ∀ n, (fnStops w closed G n).True 
               | no =>
                 rintro ⟨hv, hu⟩
                 cases fd.kind with
-                | priv => first | exact ⟨hv, hu⟩ | exact ⟨.inr hv, hu⟩
-                | readOnly => first | exact ⟨hv, ht⟩ | exact ⟨.inr hv, ht⟩
-                | pub =>
-                  first
-                  | (obtain rfl | rfl | ⟨e, rfl⟩ := hv <;> first | trivial | exact ⟨.inr (.inr ⟨_, rfl⟩), ht⟩)
-                  | (obtain rfl | ⟨e, rfl⟩ := hv <;> first | trivial | exact ⟨.inr (.inr ⟨_, rfl⟩), ht⟩)
+                | priv => first | exact ⟨hv, hu⟩ | exact ⟨hv.not_true, hu⟩
+                | readOnly => first | exact ⟨hv, ht⟩ | exact ⟨hv.not_true, ht⟩
+                | pub => cases v with
+                  | ok => exact ⟨Value.noConfusion, hu⟩
+                  | err => exact ⟨Value.noConfusion, ht⟩
+                  | _ => trivial
               | absent =>
                 rintro ⟨hv, hu⟩
                 cases fd.kind with

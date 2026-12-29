@@ -1,5 +1,6 @@
 import Clarity.Parse
 import Clarity.Attr
+import Clarity.Address
 
 /-!
 # Loading contracts into Lean

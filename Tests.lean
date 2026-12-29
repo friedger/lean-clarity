@@ -270,6 +270,23 @@ def inMap (m f : String) : Bool := only .sender f [.entry (.contract 5 "t") m]
 #guard !inMap "roles" "(define-public (f) (begin (map-set roles tx-sender true) (unwrap! (map-get? roles tx-sender) ERR) (ok (var-set n u1))))"
 #guard !inMap "ranks" "(define-public (f) (begin (asserts! (is-some (map-get? ranks {who: (var-get other), rank: u1})) ERR) (ok (var-set n u1))))"
 #guard !inMap "ranks" "(define-public (f) (begin (asserts! (get active (default-to {active: true} (map-get? ranks {who: tx-sender, rank: u1}))) ERR) (ok (var-set n u1))))"
+-- an entry that has to be `true`
+def flagged (m f : String) : Bool := only .sender f [.flag (.contract 5 "t") m]
+#guard flagged "roles" "(define-public (f) (begin (asserts! (default-to false (map-get? roles tx-sender)) ERR) (ok (var-set n u1))))"
+#guard flagged "roles" "(define-public (f) (begin (asserts! (is-eq (map-get? roles tx-sender) (some true)) ERR) (ok (var-set n u1))))"
+#guard flagged "roles" "(define-public (f) (begin (asserts! (is-eq (some true) (map-get? roles tx-sender)) ERR) (ok (var-set n u1))))"
+#guard flagged "roles" "(define-read-only (has (p principal)) (default-to false (map-get? roles p))) (define-public (f) (begin (asserts! (or (is-owner) (has tx-sender)) ERR) (ok (var-set n u1))))"
+#guard flagged "roles" "(define-public (f) (begin (asserts! (and (has) (is-eq (var-get n) u0)) ERR) (ok (var-set n u1)))) (define-private (has) (default-to false (map-get? roles tx-sender)))"
+#guard flagged "pairs" "(define-map pairs {who: principal, n: uint} bool) (define-public (f) (begin (asserts! (default-to false (map-get? pairs {who: tx-sender, n: u1})) ERR) (ok (var-set n u1))))"
+#guard !flagged "roles" "(define-public (f) (begin (asserts! (is-some (map-get? roles tx-sender)) ERR) (ok (var-set n u1))))"
+#guard !flagged "roles" "(define-public (f) (begin (unwrap! (map-get? roles tx-sender) ERR) (ok (var-set n u1))))"
+#guard !flagged "roles" "(define-public (f) (begin (asserts! (default-to true (map-get? roles tx-sender)) ERR) (ok (var-set n u1))))"
+#guard !flagged "roles" "(define-public (f) (begin (asserts! (not (default-to false (map-get? roles tx-sender))) ERR) (ok (var-set n u1))))"
+#guard !flagged "roles" "(define-public (f) (begin (asserts! (is-eq (map-get? roles tx-sender) (some false)) ERR) (ok (var-set n u1))))"
+#guard !flagged "roles" "(define-public (f) (begin (asserts! (is-eq (map-get? roles tx-sender) none) ERR) (ok (var-set n u1))))"
+#guard !flagged "roles" "(define-public (f) (begin (asserts! (default-to false (map-get? roles (var-get other))) ERR) (ok (var-set n u1))))"
+#guard !flagged "roles" "(define-public (f) (begin (map-set roles tx-sender true) (asserts! (default-to false (map-get? roles tx-sender)) ERR) (ok (var-set n u1))))"
+#guard !flagged "roles" "(define-public (f) (if (default-to false (map-get? roles tx-sender)) ERR (ok (var-set n u1))))"
 -- one address or the other
 def oneOfTwo := "(define-public (f) (begin (asserts! (or (is-eq tx-sender (var-get owner)) (is-eq contract-caller ADMIN)) ERR) (ok (var-set n u1))))"
 #guard only .either oneOfTwo [.address (.contract 5 "boss")]
@@ -334,6 +351,7 @@ def answers : List (String × Report.Findings) := match load "(define-data-var o
     (define-public (either-one (a principal) (b principal) (x bool)) (begin (asserts! (is-eq tx-sender a) (err u1)) (ft-transfer? gold u1 (if x a b) tx-sender)))
     (define-public (let-go (c <t>)) (as-contract? ((with-all-assets-unsafe)) (try! (contract-call? c ping))))
     (define-public (rated (c <t>)) (ok (var-set fee (try! (contract-call? c rate)))))
+    (define-public (only-vip) (begin (asserts! (default-to false (map-get? vips tx-sender)) (err u2)) (ok (var-set fee u1))))
     (define-map votes uint uint)
     (define-public (raise (by uint)) (ok (var-set fee (+ (var-get fee) by))))
     (define-public (until (n uint)) (ok (var-set total (+ burn-block-height n))))
@@ -349,6 +367,7 @@ def me : Principal := .contract 5 "t"
 #guard says "count" fun a => a.sets = [] && a.shifts = [] && a.changes = [.var me "total"]
 #guard says "stake" fun a => a.pays = [] && a.sets = [] && a.joins = [.map me "stakes"]
 #guard says "unstake" fun a => a.pays = [(.contract me, .stx)] && a.guards = [(.sender, { keys := [.entry me "stakes"] })]
+#guard says "only-vip" fun a => a.guards = [(.sender, { keys := [.flag me "vips"] })]
 #guard says "mint" fun a => a.mints = [.supply me "gold"]
 #guard says "move" fun a => a.pays = [(.from_ [.arg "from"], .ft me "gold")] && a.asks = []
 #guard says "move-own" fun a => a.asks = [.arg "from"] && !a.matters
@@ -366,7 +385,7 @@ def me : Principal := .contract 5 "t"
 #guard says "never" fun a => a.never && !a.matters
 -- anyone can stake, so an entry in `stakes` is no permission, and nor is one in `vips` or `seconds`. One in `admins` is
 #guard (answers.filter fun a => a.2.look (Report.open_ (answers.map (·.2)))).map (·.1) = ["seize", "unstake", "mint", "move", "ask", "pay-many", "capped", "register",
-  "second", "vet", "reset", "either-one", "let-go", "rated", "raise", "until"]
+  "second", "vet", "reset", "either-one", "let-go", "rated", "only-vip", "raise", "until"]
 
 /-! ## What `clarity explore` says -/
 
@@ -544,5 +563,18 @@ def late (then_ : String) : String := s!"(define-data-var v uint u0) (define-rea
 def about : String := "(define-read-only (invariant-v) (is-eq (contract-call? .b get-v) u0))"
 #guard proved [("a", early ++ about), ("b", late "")] = ["invariant-x"]
 #guard proved [("a", early ++ about), ("b", late "(if (> stacks-block-height u50) (contract-call? .a set-x) (ok true))")] = []
+
+/-! Addresses in proofs: `addr!` reads what goals show. -/
+#guard addr!"SP000000000000000000002Q6VF78" = .standard (22 * 2 ^ 160)
+#guard addr!"SP000000000000000000002Q6VF78.vault" = .contract (22 * 2 ^ 160) "vault"
+/-- info: addr!"SP000000000000000000002Q6VF78.vault" : Principal -/
+#guard_msgs in #check Principal.contract 32153036021279864200481066319758226432430515945472 "vault"
+/-- info: fun c => Principal.standard c : Nat → Principal -/
+#guard_msgs in #check fun c => Principal.standard c
+-- 32 isn't a version, so there is no such address
+/-- info: Principal.standard 46768052394588893382517914646921056628989841375232 : Principal -/
+#guard_msgs in #check Principal.standard 46768052394588893382517914646921056628989841375232
+/-- error: bad address SP000000000000000000002Q6VF79, perhaps SP000000000000000000002Q6VF78 -/
+#guard_msgs in #check (addr!"SP000000000000000000002Q6VF79" : Principal)
 
 end Tests

@@ -1,6 +1,7 @@
 import Clarity.Syntax
 import Clarity.Eval
 import Clarity.Parse
+import Clarity.Address
 import Clarity.Load
 import Clarity.Proof
 import Clarity.Depth

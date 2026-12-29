@@ -13,7 +13,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 EVAL, BUILTINS, PARSE, CHECK, CURVES, BITCOIN, CONSENSUS, SYNTAX, EXPLORE, PROVE = (
     f"Clarity/{n}.lean" for n in ("Eval", "Builtins", "Parse", "Check", "Curves", "Bitcoin", "Consensus", "Syntax", "Explore", "Prove"))
 
-BANK, COIN, OWNED, SPLIT, MARKET = (f"Examples/{n}.clar" for n in ("bank", "coin", "owned", "split", "market"))
+BANK, COIN, OWNED, SPLIT, MARKET, VAULT = (f"Examples/{n}.clar" for n in ("bank", "coin", "owned", "split", "market", "vault"))
 
 # name, file, old text, new text (first occurrence after the anchor), anchor
 CONTRACT = [
@@ -37,6 +37,9 @@ CONTRACT = [
     ("market: anyone may cancel a listing", MARKET, "(asserts! (is-eq tx-sender (get seller listing)) ERR_SELLER)", "true", ""),
     ("market: an item is listed without handing it over", MARKET, "(try! (nft-transfer? item id tx-sender current-contract))", "true", "(define-public (offer"),
     ("market: every item sells for the same price", MARKET, "(try! (stx-transfer? (get price listing)", "(try! (stx-transfer? u1", ""),
+    ("vault: a deposit is counted but not paid", VAULT, "(try! (stx-transfer? amount tx-sender current-contract))", "true", ""),
+    ("vault: a withdrawal leaves the total", VAULT, "(- (var-get total) amount)", "(var-get total)", ""),
+    ("vault: a withdrawal pays more than it takes off", VAULT, "(try! (as-contract? ((with-stx amount))\n      (try! (stx-transfer? amount", "(try! (as-contract? ((with-stx (* u2 amount)))\n      (try! (stx-transfer? (* u2 amount)", ""),
 ]
 # Harmless changes that the proofs must survive.
 CONTROLS = [

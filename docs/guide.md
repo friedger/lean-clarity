@@ -363,7 +363,8 @@ and `who := .either` for a function that checks one or the other. With several k
 | `.field c "config" "owner"` | the address in a field of a variable |
 | `.listed c "admins"` | those in a list that a variable holds |
 | `.entry c "admins"` | those with an entry in a map. The entry may still say `false` |
-| `.address p` | a fixed address. For `(define-constant OWNER tx-sender)`, it is the one that deployed the contract |
+| `.flag c "admins"` | those whose entry in a map is `true`, checked with `default-to false` or `(is-eq … (some true))` |
+| `.address addr!"SP….dao"` | a fixed address. For `(define-constant OWNER tx-sender)`, it is the one that deployed the contract |
 
 The check follows the address through `let`, arguments, private functions and calls to other contracts. It understands `asserts!`,
 `try!`, `unwrap!`, `if`, `and` and `or`. `clarity check` finds the keys for you.
@@ -371,6 +372,16 @@ The check follows the address through `let`, arguments, private functions and ca
 If the rule is more than that, and a function checks it and returns an error, prove once which addresses that function refuses
 (`Refuses`). Then use `callN_guarded` if it is given `contract-caller`, or `callN_onlyFor` with `checks` for `tx-sender`. The
 [hBTC project](../hbtc/README.md) checks an access table of 130 functions this way in a few seconds.
+
+## Show what always holds
+
+`Reached world o s` says that the chain can get to state `s`, from the deployment of `world` on, with any calls by anyone and any other
+contracts `o`. `Reached.always` proves a property of all these states from one function at a time. The files that
+`clarity prove --proof` writes use it.
+
+For a property that depends on what STX your contracts hold, use `ReachedStx.always`. Others can only add to that, since STX leaves an
+account only when it is `tx-sender`. [`Examples/Vault.lean`](../Examples/Vault.lean) shows in about 60 lines that a vault always holds
+its recorded total. **It assumes that these contracts don't stack their STX**, as locked STX can't be spent. Check that for your own.
 
 ## Use a standard token
 
@@ -425,7 +436,7 @@ The fields of a tuple are in alphabetical order.
 - **`Keeps`, `Leaves` and `Fails` say nothing about a run that gets `stuck`.** The source checks (`changesOnly`, `staysWithin`,
   `onlyFor`) therefore refuse a function that can call a contract outside the world, directly or through a trait. For a trait you
   can pass `closedWorld := true`; the result is then only about callees in the world.
-- **`onlyFor` can miss a check.** It doesn't follow one inside `not` or `match`, one that looks at what a map's entry says, or one more
+- **`onlyFor` can miss a check.** It doesn't follow one inside `not` or `match`, one that looks at a field of a map's entry, or one more
   than five calls deep. Run such a function instead.
 - **The source checks take time that grows with nested calls**, and give up 30 calls deep. A chain of 16 functions that each call
   the next one twice took 3 seconds, and 22 took 38.
