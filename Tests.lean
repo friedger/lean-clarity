@@ -1,4 +1,5 @@
 import Clarity
+import Clarity.Allowances
 import Show
 
 /-!
@@ -321,6 +322,15 @@ def across (who : Who) (check arg : String) (byCheck : Bool := false) : Bool :=
 -- there, `contract-caller` is the contract in between
 #guard !across .caller "direct" "contract-caller" && !across .sender "direct" "tx-sender"
 #guard across .sender "given" "tx-sender" true && !across .sender "given" "contract-caller" true
+
+/-! ## What allowances let out -/
+
+-- the least of several, as each has to hold, and nothing without one
+example (a b : Nat) : capStx [.stx a, .ft (.contract 5 "t") "coin" 7, .stx b] = min a b := rfl
+example : capStx [.ft (.contract 5 "t") "coin" 7] = 0 := rfl
+-- `"*"` is for every token of the contract, but not for those of another
+example (a b : Nat) : capFt (.contract 5 "t") "coin" [.ft (.contract 5 "t") "coin" a, .ft (.contract 5 "t") "*" b] = min a b := by simp [capFt, Allowance.ftLimit]
+example (a : Nat) : capFt (.contract 5 "t") "coin" [.ft (.contract 5 "u") "*" a, .ft (.contract 5 "t") "gold" a, .stx a] = 0 := by simp [capFt, Allowance.ftLimit]
 
 /-! ## What `clarity check` says -/
 

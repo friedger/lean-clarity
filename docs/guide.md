@@ -314,6 +314,7 @@ the declared types aborts, and so does storing such a value. Use `world.Typed s`
 | Say that a token is a correct standard token (SIP-010), and use that | `Sip010` and `Sip010.transferred`, in [`Clarity/Token.lean`](../Clarity/Token.lean). [More below](#use-a-standard-token) |
 | Use what holds for every contract, or prove such a fact | `Balanced`, `callN_keeps`, in [`Clarity/Invariant.lean`](../Clarity/Invariant.lean) |
 | Reason about the sum of a map's entries | `SumAtMost` in [`Clarity/Total.lean`](../Clarity/Total.lean) |
+| Bound what an `as-contract?` block can take from its contract, whatever it calls | `asContract_caps`, in [`Clarity/Allowances.lean`](../Clarity/Allowances.lean) |
 | Fail the build on a gap in a proof | `check_axioms theorem`, or `lake build --wfail` for all of them |
 | Find out why a goal turned into `False` | `set_option trace.clarity.stuck true` |
 
